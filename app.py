@@ -4,106 +4,105 @@ import sqlite3
 import hashlib
 import secrets
 import hmac
-import re
 from pathlib import Path
-from contextlib import closing
 
 # =====================================================
-# 1. APPLICATION CONFIGURATION
+# PAGE CONFIGURATION
 # =====================================================
 
 st.set_page_config(
-    page_title="EduScope | Student Opportunity Platform",
+    page_title="EduScope | Login",
     page_icon="🎓",
-    layout="centered",
-    initial_sidebar_state="collapsed"
+    layout="centered"
 )
 
 DB_FILE = Path(__file__).parent / "eduscope.db"
-
 PBKDF2_ITERATIONS = 310000
 
 
 # =====================================================
-# 2. DATABASE CONNECTION
+# DATABASE CONNECTION
 # =====================================================
 
 def connect_db():
-    """Create a connection to the SQLite database."""
-
-    conn = sqlite3.connect(
-        str(DB_FILE),
-        timeout=20
-    )
-
+    conn = sqlite3.connect(str(DB_FILE), timeout=30)
     conn.row_factory = sqlite3.Row
     return conn
 
 
+# =====================================================
+# SAFE DATABASE INITIALIZATION AND MIGRATION
+# =====================================================
+
 def initialize_database():
-    """Create the users table if it does not exist."""
 
-    with closing(connect_db()) as conn:
+    conn = connect_db()
 
-        conn.execute("""
+    try:
+        cursor = conn.cursor()
+
+        cursor.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                email TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL,
-                salt TEXT NOT NULL,
-                role TEXT NOT NULL DEFAULT 'Counsellor',
-                is_active INTEGER NOT NULL DEFAULT 1,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                name TEXT,
+                email TEXT,
+                password_hash TEXT,
+                salt TEXT,
+                role TEXT,
+                is_active INTEGER DEFAULT 1,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
         """)
 
-        conn.commit()
-
-        # Check that the database has the required columns.
-        cursor = conn.execute("PRAGMA table_info(users)")
+        # Read the existing table structure
+        cursor.execute("PRAGMA table_info(users)")
         existing_columns = {
             row["name"] for row in cursor.fetchall()
         }
 
+        # Add only missing columns
         required_columns = {
-            "id",
-            "name",
-            "email",
-            "password_hash",
-            "salt",
-            "role",
-            "is_active",
-            "created_at"
+            "id": "INTEGER",
+            "name": "TEXT",
+            "email": "TEXT",
+            "password_hash": "TEXT",
+            "salt": "TEXT",
+            "role": "TEXT",
+            "is_active": "INTEGER DEFAULT 1",
+            "created_at": "TEXT"
         }
 
-        missing_columns = required_columns - existing_columns
+        for column, column_type in required_columns.items():
 
-        if missing_columns:
-            raise RuntimeError(
-                "The existing users table is missing required columns: "
-                + ", ".join(sorted(missing_columns))
-                + ". The database has not been reset or deleted."
-            )
+            if column not in existing_columns:
+                cursor.execute(
+                    f"ALTER TABLE users ADD COLUMN {column} {column_type}"
+                )
+
+        conn.commit()
+
+    finally:
+        conn.close()
 
 
 # =====================================================
-# 3. PASSWORD SECURITY
+# PASSWORD SECURITY
 # =====================================================
 
 def hash_password(password, salt):
 
-    password_bytes = hashlib.pbkdf2_hmac(
+    return hashlib.pbkdf2_hmac(
         "sha256",
         password.encode("utf-8"),
         salt.encode("utf-8"),
         PBKDF2_ITERATIONS
-    )
-
-    return password_bytes.hex()
+    ).hex()
 
 
 def verify_password(password, stored_hash, salt):
+
+    if not stored_hash or not salt:
+        return False
 
     entered_hash = hash_password(password, salt)
 
@@ -114,231 +113,146 @@ def verify_password(password, stored_hash, salt):
 
 
 # =====================================================
-# 4. DATABASE USER FUNCTIONS
+# USER FUNCTIONS
 # =====================================================
 
 def get_admin_count():
 
-    with closing(connect_db()) as conn:
+    conn = connect_db()
 
-        result = conn.execute("""
+    try:
+        cursor = conn.cursor()
+
+        cursor.execute("""
             SELECT COUNT(*)
             FROM users
-            WHERE role = 'Admin'
-        """).fetchone()
+            WHERE LOWER(TRIM(COALESCE(role, ''))) = 'admin'
+            AND COALESCE(password_hash, '') != ''
+            AND COALESCE(salt, '') != ''
+        """)
 
-        return result[0]
+        return cursor.fetchone()[0]
+
+    finally:
+        conn.close()
+
+
+def get_user(email):
+
+    conn = connect_db()
+
+    try:
+        cursor = conn.cursor()
+
+        cursor.execute("""
+            SELECT id, name, email, password_hash,
+                   salt, role, is_active
+            FROM users
+            WHERE LOWER(TRIM(email)) = ?
+            LIMIT 1
+        """, (email.strip().lower(),))
+
+        return cursor.fetchone()
+
+    finally:
+        conn.close()
 
 
 def create_admin(name, email, password):
 
     salt = secrets.token_hex(32)
+    password_hash = hash_password(password, salt)
 
-    password_hash = hash_password(
-        password,
-        salt
-    )
+    conn = connect_db()
 
-    with closing(connect_db()) as conn:
+    try:
+        cursor = conn.cursor()
 
-        conn.execute("""
-            INSERT INTO users (
-                name,
-                email,
-                password_hash,
-                salt,
-                role,
-                is_active
-            )
-            VALUES (?, ?, ?, ?, 'Admin', 1)
+        cursor.execute("""
+            INSERT INTO users
+            (name, email, password_hash, salt, role, is_active)
+            VALUES (?, ?, ?, ?, ?, ?)
         """, (
             name.strip(),
             email.strip().lower(),
             password_hash,
-            salt
+            salt,
+            "Admin",
+            1
         ))
 
         conn.commit()
+        return True
 
-
-def get_user(email):
-
-    with closing(connect_db()) as conn:
-
-        user = conn.execute("""
-            SELECT
-                id,
-                name,
-                email,
-                password_hash,
-                salt,
-                role,
-                is_active
-            FROM users
-            WHERE email = ?
-        """, (
-            email.strip().lower(),
-        )).fetchone()
-
-        return user
+    finally:
+        conn.close()
 
 
 # =====================================================
-# 5. EMAIL VALIDATION
-# =====================================================
-
-def valid_email(email):
-
-    pattern = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
-
-    return re.match(pattern, email.strip()) is not None
-
-
-# =====================================================
-# 6. LIGHT THEME CSS
+# LIGHT THEME CSS
 # =====================================================
 
 st.markdown("""
 <style>
 
-/* Main application background */
-
 .stApp {
-    background: #F1F7FD;
-    color: #30465D;
+    background: #F3F7FD;
+    color: #263B53;
 }
 
-/* Main content */
-
-.block-container {
-    max-width: 760px;
-    padding-top: 2rem;
-    padding-bottom: 3rem;
+[data-testid="stHeader"] {
+    background: transparent;
 }
 
-/* General text */
-
-.stApp p,
-.stApp label,
-.stApp li,
-.stApp span,
-.stApp div[data-testid="stMarkdownContainer"] {
-    color: #344B63;
+h1, h2, h3 {
+    color: #294967 !important;
 }
 
-/* Headings */
-
-.stApp h1,
-.stApp h2,
-.stApp h3 {
-    color: #315E85 !important;
-    font-weight: 700 !important;
+p, label, .stMarkdown {
+    color: #40546B;
 }
 
-/* Captions */
-
-[data-testid="stCaptionContainer"] {
-    color: #536B82 !important;
+[data-testid="stVerticalBlockBorderWrapper"] {
+    background: #FFFFFF;
+    border: 1px solid #DCE7F4;
+    border-radius: 18px;
+    padding: 22px;
+    box-shadow: 0 4px 18px rgba(80, 110, 150, 0.07);
 }
-
-/* Input fields */
 
 .stTextInput input {
-    background-color: #FFFFFF !important;
-    color: #263D53 !important;
-    border: 1px solid #A7BED3 !important;
-    border-radius: 10px !important;
-    min-height: 46px !important;
+    background: #FFFFFF !important;
+    color: #263B53 !important;
+    border: 1px solid #B9CCE2 !important;
+    border-radius: 9px !important;
 }
-
-/* Input placeholders */
 
 .stTextInput input::placeholder {
-    color: #657C92 !important;
-    opacity: 1 !important;
+    color: #73869B !important;
 }
 
-/* Input labels */
-
-.stTextInput label {
-    color: #304B65 !important;
-    font-weight: 600 !important;
-}
-
-/* Main buttons */
-
-.stButton button,
-.stFormSubmitButton button {
-
-    background-color: #D6E9FA !important;
-    color: #214D75 !important;
-
-    border: 1px solid #A2C2DF !important;
+.stButton > button,
+.stFormSubmitButton > button {
+    background: #C8DDF7 !important;
+    color: #244463 !important;
+    border: 1px solid #AAC8EA !important;
     border-radius: 10px !important;
-
-    font-weight: 700 !important;
-    min-height: 46px !important;
-
-    transition: 0.2s ease;
+    font-weight: 600 !important;
+    min-height: 42px;
 }
 
-/* Button hover */
-
-.stButton button:hover,
-.stFormSubmitButton button:hover {
-
-    background-color: #BEDCF5 !important;
-    color: #183F63 !important;
-
-    border-color: #83ADD1 !important;
+.stButton > button:hover,
+.stFormSubmitButton > button:hover {
+    background: #B4D0F2 !important;
+    border-color: #91B6E2 !important;
 }
 
-/* Login card */
-
-.login-card {
-
-    background-color: #FFFFFF;
-
-    border: 1px solid #D6E2EE;
-    border-radius: 20px;
-
-    padding: 28px;
-
-    box-shadow:
-        0 6px 25px rgba(76, 112, 148, 0.09);
-}
-
-/* Divider */
-
-.stApp hr {
-    border-color: #D6E2ED;
-}
-
-/* Alerts */
-
-[data-testid="stAlert"] {
+.stAlert {
     border-radius: 10px;
 }
 
-/* Form */
-
-[data-testid="stForm"] {
-    border: none;
-    padding: 0;
-}
-
-/* Mobile responsiveness */
-
-@media (max-width: 640px) {
-
-    .block-container {
-        padding: 1rem 1rem 2rem 1rem;
-    }
-
-    .login-card {
-        padding: 20px;
-    }
-
+hr {
+    border-color: #E2EAF4;
 }
 
 </style>
@@ -346,396 +260,248 @@ st.markdown("""
 
 
 # =====================================================
-# 7. SESSION STATE
+# BRAND HEADER
 # =====================================================
 
-if "logged_in" not in st.session_state:
-    st.session_state.logged_in = False
+def show_header():
 
-if "user_id" not in st.session_state:
-    st.session_state.user_id = None
+    st.markdown(
+        "<h1 style='text-align:center;'>🎓 EduScope</h1>",
+        unsafe_allow_html=True
+    )
 
-if "user_name" not in st.session_state:
-    st.session_state.user_name = ""
+    st.markdown(
+        "<p style='text-align:center;color:#71849A;'>"
+        "Student Opportunity Platform"
+        "</p>",
+        unsafe_allow_html=True
+    )
 
-if "user_email" not in st.session_state:
-    st.session_state.user_email = ""
-
-if "user_role" not in st.session_state:
-    st.session_state.user_role = ""
-
-
-def logout():
-
-    st.session_state.logged_in = False
-    st.session_state.user_id = None
-    st.session_state.user_name = ""
-    st.session_state.user_email = ""
-    st.session_state.user_role = ""
-
-    st.rerun()
+    st.write("")
 
 
 # =====================================================
-# 8. APPLICATION HEADER
-# =====================================================
-
-def application_header():
-
-    st.markdown("""
-    <div style="text-align:center; padding:15px 0 25px 0;">
-
-        <div style="font-size:58px;">🎓</div>
-
-        <h1 style="
-            color:#315E85;
-            font-size:38px;
-            margin-bottom:5px;
-        ">
-            EduScope
-        </h1>
-
-        <p style="
-            color:#536F89;
-            font-size:13px;
-            font-weight:600;
-            letter-spacing:2px;
-        ">
-            STUDENT OPPORTUNITY PLATFORM
-        </p>
-
-    </div>
-    """, unsafe_allow_html=True)
-
-
-# =====================================================
-# 9. FIRST ADMIN REGISTRATION
+# FIRST ADMIN REGISTRATION
 # =====================================================
 
 def first_admin_setup():
 
-    application_header()
+    show_header()
 
-    st.markdown('<div class="login-card">', unsafe_allow_html=True)
+    with st.container(border=True):
 
-    st.markdown("## Create Your Admin Account")
+        st.subheader("Create Administrator Account")
 
-    st.caption(
-        "Welcome to EduScope. Set up your first administrator account."
-    )
-
-    st.info(
-        "This registration is available only until the first Admin "
-        "account has been created."
-    )
-
-    with st.form("first_admin_form"):
-
-        name = st.text_input(
-            "Full Name",
-            placeholder="Enter your name"
+        st.write(
+            "Welcome to EduScope. Create the first Admin account "
+            "to start using the platform."
         )
 
-        email = st.text_input(
-            "Email Address",
-            placeholder="Enter your email"
-        )
+        with st.form("admin_registration_form"):
 
-        password = st.text_input(
-            "Create Password",
-            type="password",
-            placeholder="Minimum 8 characters"
-        )
+            name = st.text_input(
+                "Full Name",
+                placeholder="Enter your name"
+            )
 
-        confirm_password = st.text_input(
-            "Confirm Password",
-            type="password",
-            placeholder="Enter your password again"
-        )
+            email = st.text_input(
+                "Email Address",
+                placeholder="Enter your email"
+            )
 
-        submitted = st.form_submit_button(
-            "Create Admin Account",
-            use_container_width=True
-        )
+            password = st.text_input(
+                "Password",
+                type="password",
+                placeholder="Create a password"
+            )
 
-        if submitted:
+            confirm_password = st.text_input(
+                "Confirm Password",
+                type="password",
+                placeholder="Re-enter your password"
+            )
 
-            if not name.strip() or not email.strip():
-                st.warning("Please complete all required fields.")
+            submitted = st.form_submit_button(
+                "Create Admin Account",
+                use_container_width=True
+            )
 
-            elif not valid_email(email):
-                st.warning("Please enter a valid email address.")
+            if submitted:
 
-            elif len(password) < 8:
-                st.warning(
-                    "Password must contain at least 8 characters."
-                )
+                if not name.strip() or not email.strip():
+                    st.error("Please enter your name and email.")
 
-            elif password != confirm_password:
-                st.error("Passwords do not match.")
+                elif "@" not in email or "." not in email:
+                    st.error("Please enter a valid email address.")
 
-            else:
+                elif len(password) < 8:
+                    st.error("Password must contain at least 8 characters.")
 
-                try:
+                elif password != confirm_password:
+                    st.error("Passwords do not match.")
 
-                    create_admin(
-                        name,
-                        email,
-                        password
-                    )
+                else:
+                    try:
+                        create_admin(name, email, password)
 
-                    st.success(
-                        "Your Admin account has been created successfully!"
-                    )
+                        st.success(
+                            "Admin account created successfully!"
+                        )
 
-                    st.session_state.setup_success = True
-                    st.rerun()
+                        st.session_state.admin_created = True
+                        st.rerun()
 
-                except sqlite3.IntegrityError:
-                    st.error("This email address is already registered.")
+                    except sqlite3.IntegrityError:
+                        st.error(
+                            "This email already exists in the database. "
+                            "Please use another email address."
+                        )
 
-                except Exception as error:
-                    st.error(
-                        "Unable to create the Admin account. "
-                        "Please check the application logs."
-                    )
-                    print("Admin creation error:", repr(error))
-
-    st.markdown('</div>', unsafe_allow_html=True)
+                    except sqlite3.Error as error:
+                        st.error("Database error: " + str(error))
 
 
 # =====================================================
-# 10. LOGIN PAGE
+# LOGIN PAGE
 # =====================================================
 
 def login_page():
 
-    application_header()
+    show_header()
 
-    st.markdown('<div class="login-card">', unsafe_allow_html=True)
+    with st.container(border=True):
 
-    st.markdown("## Welcome Back!")
+        st.subheader("Welcome Back")
 
-    st.caption(
-        "Log in to access the EduScope student opportunity platform."
-    )
+        st.write("Please log in to continue.")
 
-    with st.form("login_form"):
+        with st.form("login_form"):
 
-        email = st.text_input(
-            "Email Address",
-            placeholder="Enter your registered email"
-        )
+            email = st.text_input(
+                "Email Address",
+                placeholder="Enter your registered email"
+            )
 
-        password = st.text_input(
-            "Password",
-            type="password",
-            placeholder="Enter your password"
-        )
+            password = st.text_input(
+                "Password",
+                type="password",
+                placeholder="Enter your password"
+            )
 
-        submitted = st.form_submit_button(
-            "Login",
-            use_container_width=True
-        )
+            submitted = st.form_submit_button(
+                "Login",
+                use_container_width=True
+            )
 
-        if submitted:
+            if submitted:
 
-            if not email.strip() or not password:
-                st.warning(
-                    "Please enter your email address and password."
-                )
+                if not email.strip() or not password:
+                    st.error("Please enter your email and password.")
 
-            else:
+                else:
 
-                try:
+                    try:
+                        user = get_user(email)
 
-                    user = get_user(email)
+                        if user is None:
+                            st.error("Account not found.")
 
-                    if user is None:
+                        elif not user["is_active"]:
+                            st.error(
+                                "Your account is inactive. Contact Admin."
+                            )
 
-                        st.error(
-                            "Incorrect email address or password."
-                        )
+                        elif verify_password(
+                            password,
+                            user["password_hash"],
+                            user["salt"]
+                        ):
 
-                    elif not user["is_active"]:
+                            st.session_state.logged_in = True
+                            st.session_state.user_id = user["id"]
+                            st.session_state.user_name = user["name"]
+                            st.session_state.user_role = user["role"]
 
-                        st.error(
-                            "Your account is disabled. "
-                            "Please contact your Admin."
-                        )
+                            st.rerun()
 
-                    elif verify_password(
-                        password,
-                        user["password_hash"],
-                        user["salt"]
-                    ):
+                        else:
+                            st.error("Incorrect email or password.")
 
-                        st.session_state.logged_in = True
-                        st.session_state.user_id = user["id"]
-                        st.session_state.user_name = user["name"]
-                        st.session_state.user_email = user["email"]
-                        st.session_state.user_role = user["role"]
-
-                        st.rerun()
-
-                    else:
-
-                        st.error(
-                            "Incorrect email address or password."
-                        )
-
-                except sqlite3.Error as error:
-
-                    st.error(
-                        "Unable to access the login database. "
-                        "Please contact the administrator."
-                    )
-
-                    print("Login database error:", repr(error))
-
-                except Exception as error:
-
-                    st.error(
-                        "An unexpected login error occurred."
-                    )
-
-                    print("Login error:", repr(error))
-
-    st.divider()
-
-    st.caption(
-        "Don't have an account? Contact your Admin."
-    )
-
-    st.markdown('</div>', unsafe_allow_html=True)
+                    except sqlite3.Error as error:
+                        st.error("Database error: " + str(error))
 
 
 # =====================================================
-# 11. DASHBOARD PLACEHOLDER
+# DASHBOARD PLACEHOLDER
 # =====================================================
 
 def dashboard():
 
-    st.markdown("""
-    <div style="padding:10px 0;">
-        <h1>🎓 EduScope</h1>
-        <p style="color:#536F89;">
-            Student Opportunity Platform
-        </p>
-    </div>
-    """, unsafe_allow_html=True)
-
-    st.divider()
+    show_header()
 
     st.success(
         f"Welcome, {st.session_state.user_name}!"
     )
 
-    st.markdown("### Account Information")
+    st.subheader("Dashboard")
 
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.markdown("**Name**")
-        st.write(st.session_state.user_name)
-
-    with col2:
-        st.markdown("**Role**")
-        st.write(st.session_state.user_role)
-
-    st.markdown("**Email Address**")
-    st.write(st.session_state.user_email)
-
-    st.divider()
-
-    st.info(
-        "Your EduScope dashboard and opportunity databases "
-        "will be added in the upcoming development sessions."
+    st.write(
+        f"Logged in as: **{st.session_state.user_role}**"
     )
 
-    if st.button(
-        "Logout",
-        use_container_width=True
-    ):
-        logout()
+    st.info(
+        "Your EduScope login is working. "
+        "The dashboard features will be added in the next sessions."
+    )
+
+    if st.button("Logout", use_container_width=True):
+
+        for key in [
+            "logged_in",
+            "user_id",
+            "user_name",
+            "user_role"
+        ]:
+            st.session_state.pop(key, None)
+
+        st.rerun()
 
 
 # =====================================================
-# 12. MAIN APPLICATION
+# MAIN APPLICATION
 # =====================================================
 
 def main():
 
     try:
-
         initialize_database()
 
-        admin_count = get_admin_count()
+        if st.session_state.get("logged_in", False):
+            dashboard()
 
-        if st.session_state.get("setup_success", False):
-
-            st.session_state.setup_success = False
-            login_page()
-
-        elif admin_count == 0 and not st.session_state.logged_in:
-
+        elif get_admin_count() == 0:
             first_admin_setup()
 
-        elif not st.session_state.logged_in:
-
-            login_page()
-
         else:
-
-            # Recheck the account against the database on every rerun.
-            with closing(connect_db()) as conn:
-
-                current_user = conn.execute("""
-                    SELECT id, name, email, role, is_active
-                    FROM users
-                    WHERE id = ?
-                """, (
-                    st.session_state.user_id,
-                )).fetchone()
-
-            if (
-                current_user is None
-                or not current_user["is_active"]
-            ):
-
-                logout()
-
-            else:
-
-                # Refresh role and name from the database.
-                st.session_state.user_name = current_user["name"]
-                st.session_state.user_email = current_user["email"]
-                st.session_state.user_role = current_user["role"]
-
-                dashboard()
+            login_page()
 
     except sqlite3.Error as error:
 
-        st.error(
-            "EduScope could not access its database. "
-            "Please check the application logs."
-        )
+        st.error("Unable to connect to the database.")
 
-        print("Database error:", repr(error))
+        st.code(str(error))
+
+        st.warning(
+            "Your existing database has not been intentionally deleted. "
+            "Please share this error before making further changes."
+        )
 
     except Exception as error:
 
-        st.error(
-            "EduScope encountered an application error."
-        )
+        st.error("Application error.")
 
-        print("Application error:", repr(error))
+        st.code(str(error))
 
-
-# =====================================================
-# 13. RUN APPLICATION
-# =====================================================
 
 if __name__ == "__main__":
     main()
-
