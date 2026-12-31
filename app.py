@@ -261,19 +261,27 @@ p, label, li, .stMarkdown,
 }
 
 /* Success and information messages */
+/* Welcome and information messages */
 [data-testid="stAlert"] {
-    background: #E5F2EA !important;
-    border: 1px solid #A7CDB2 !important;
+    background-color: #F1F4F8 !important;
+    background-image: none !important;
+    border: 1px solid #DCE4ED !important;
     border-radius: 10px !important;
+    color: #354052 !important;
+    box-shadow: none !important;
 }
 
 [data-testid="stAlert"] p,
 [data-testid="stAlert"] span,
-[data-testid="stAlert"] div {
-    color: #173F2B !important;
-    font-weight: 800 !important;
+[data-testid="stAlert"] div,
+[data-testid="stAlert"] strong {
+    color: #354052 !important;
+    font-weight: 600 !important;
 }
 
+[data-testid="stAlert"] svg {
+    color: #718BA8 !important;
+}
 /* Divider */
 hr {
     border-color: #D5E1EF;
