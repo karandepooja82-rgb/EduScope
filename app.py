@@ -192,67 +192,91 @@ def create_admin(name, email, password):
 # LIGHT THEME CSS
 # =====================================================
 
+
 st.markdown("""
 <style>
 
+/* Main background */
 .stApp {
     background: #F3F7FD;
-    color: #263B53;
+    color: #183B5B !important;
 }
 
+/* Header */
 [data-testid="stHeader"] {
     background: transparent;
 }
 
-h1, h2, h3 {
-    color: #294967 !important;
+/* Headings */
+h1, h2, h3, h4 {
+    color: #183B5B !important;
+    font-weight: 800 !important;
 }
 
-p, label, .stMarkdown {
-    color: #40546B;
+/* Normal text */
+p, label, li, .stMarkdown,
+[data-testid="stWidgetLabel"] {
+    color: #263F59 !important;
+    font-weight: 700 !important;
 }
 
+/* White cards */
 [data-testid="stVerticalBlockBorderWrapper"] {
-    background: #FFFFFF;
-    border: 1px solid #DCE7F4;
+    background: #FFFFFF !important;
+    border: 1px solid #C5D7EA;
     border-radius: 18px;
     padding: 22px;
     box-shadow: 0 4px 18px rgba(80, 110, 150, 0.07);
 }
 
+/* Input fields */
 .stTextInput input {
     background: #FFFFFF !important;
-    color: #263B53 !important;
-    border: 1px solid #B9CCE2 !important;
+    color: #183B5B !important;
+    border: 1.5px solid #8CAAC9 !important;
     border-radius: 9px !important;
+    font-weight: 700 !important;
 }
 
 .stTextInput input::placeholder {
-    color: #73869B !important;
+    color: #526A82 !important;
+    opacity: 1 !important;
 }
 
+/* Buttons */
 .stButton > button,
 .stFormSubmitButton > button {
     background: #C8DDF7 !important;
-    color: #244463 !important;
-    border: 1px solid #AAC8EA !important;
+    color: #173B5C !important;
+    border: 1.5px solid #8EAFD3 !important;
     border-radius: 10px !important;
-    font-weight: 600 !important;
+    font-weight: 800 !important;
     min-height: 42px;
 }
 
 .stButton > button:hover,
 .stFormSubmitButton > button:hover {
     background: #B4D0F2 !important;
-    border-color: #91B6E2 !important;
+    color: #102F4D !important;
 }
 
-.stAlert {
-    border-radius: 10px;
+/* Success and information messages */
+[data-testid="stAlert"] {
+    background: #E5F2EA !important;
+    border: 1px solid #A7CDB2 !important;
+    border-radius: 10px !important;
 }
 
+[data-testid="stAlert"] p,
+[data-testid="stAlert"] span,
+[data-testid="stAlert"] div {
+    color: #173F2B !important;
+    font-weight: 800 !important;
+}
+
+/* Divider */
 hr {
-    border-color: #E2EAF4;
+    border-color: #D5E1EF;
 }
 
 </style>
