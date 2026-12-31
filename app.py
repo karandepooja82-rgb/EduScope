@@ -54,13 +54,11 @@ def initialize_database():
             )
         """)
 
-        # Read the existing table structure
         cursor.execute("PRAGMA table_info(users)")
         existing_columns = {
             row["name"] for row in cursor.fetchall()
         }
 
-        # Add only missing columns
         required_columns = {
             "id": "INTEGER",
             "name": "TEXT",
@@ -192,19 +190,18 @@ def create_admin(name, email, password):
 # LIGHT THEME CSS
 # =====================================================
 
-
 st.markdown("""
 <style>
 
 /* Main background */
 .stApp {
-    background: #F3F7FD;
+    background: #F3F7FD !important;
     color: #183B5B !important;
 }
 
 /* Header */
 [data-testid="stHeader"] {
-    background: transparent;
+    background: transparent !important;
 }
 
 /* Headings */
@@ -223,8 +220,8 @@ p, label, li, .stMarkdown,
 /* White cards */
 [data-testid="stVerticalBlockBorderWrapper"] {
     background: #FFFFFF !important;
-    border: 1px solid #C5D7EA;
-    border-radius: 18px;
+    border: 1px solid #C5D7EA !important;
+    border-radius: 18px !important;
     padding: 22px;
     box-shadow: 0 4px 18px rgba(80, 110, 150, 0.07);
 }
@@ -260,31 +257,45 @@ p, label, li, .stMarkdown,
     color: #102F4D !important;
 }
 
+/* =================================================
+   FIX WELCOME AND INFORMATION MESSAGE BACKGROUNDS
+   ================================================= */
 
-/* Welcome and information messages */
-[data-testid="stAlert"] {
+/* Main alert container */
+[data-testid="stAlert"],
+[data-testid="stAlert"] > div,
+[data-testid="stAlert"] [role="alert"],
+[data-baseweb="notification"] {
+    background: #F1F4F8 !important;
     background-color: #F1F4F8 !important;
     background-image: none !important;
+    color: #354052 !important;
     border: 1px solid #DCE4ED !important;
     border-radius: 10px !important;
-    color: #354052 !important;
     box-shadow: none !important;
 }
 
+/* All text inside messages */
+[data-testid="stAlert"] *,
 [data-testid="stAlert"] p,
 [data-testid="stAlert"] span,
 [data-testid="stAlert"] div,
-[data-testid="stAlert"] strong {
+[data-testid="stAlert"] strong,
+[data-baseweb="notification"] * {
     color: #354052 !important;
+    -webkit-text-fill-color: #354052 !important;
     font-weight: 600 !important;
 }
 
-[data-testid="stAlert"] svg {
+/* Message icons */
+[data-testid="stAlert"] svg,
+[data-baseweb="notification"] svg {
     color: #718BA8 !important;
 }
+
 /* Divider */
 hr {
-    border-color: #D5E1EF;
+    border-color: #D5E1EF !important;
 }
 
 </style>
