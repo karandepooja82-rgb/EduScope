@@ -260,7 +260,7 @@ p, label, li, .stMarkdown,
     color: #102F4D !important;
 }
 
-/* Success and information messages */
+
 /* Welcome and information messages */
 [data-testid="stAlert"] {
     background-color: #F1F4F8 !important;
