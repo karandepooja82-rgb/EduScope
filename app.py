@@ -381,6 +381,21 @@ hr {
     border-color: #E0E7EF;
 }
 
+/* White and bold text only on green primary buttons */
+.stButton > button[kind="primary"],
+.stFormSubmitButton > button[kind="primary"],
+[data-testid="stBaseButton-primary"] {
+    color: #FFFFFF !important;
+    font-weight: 700 !important;
+}
+
+.stButton > button[kind="primary"] *,
+.stFormSubmitButton > button[kind="primary"] *,
+[data-testid="stBaseButton-primary"] * {
+    color: #FFFFFF !important;
+    font-weight: 700 !important;
+}
+
 </style>
 """, unsafe_allow_html=True)
 
