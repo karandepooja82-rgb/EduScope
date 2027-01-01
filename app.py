@@ -1,28 +1,37 @@
-
 import streamlit as st
 import sqlite3
 import hashlib
 import secrets
 import hmac
+import pandas as pd
+import io
 from pathlib import Path
+from datetime import datetime
 
-# =====================================================
+# =========================================================
 # PAGE CONFIGURATION
-# =====================================================
+# =========================================================
 
 st.set_page_config(
-    page_title="EduScope | Login",
+    page_title="EduScope",
     page_icon="🎓",
-    layout="centered"
+    layout="wide"
 )
 
 DB_FILE = Path(__file__).parent / "eduscope.db"
 PBKDF2_ITERATIONS = 310000
 
+SECTIONS = [
+    "Competitions",
+    "Summer Programs",
+    "Extracurricular Activities",
+    "Resume"
+]
 
-# =====================================================
-# DATABASE CONNECTION
-# =====================================================
+
+# =========================================================
+# DATABASE CONNECTION AND SAFE INITIALIZATION
+# =========================================================
 
 def connect_db():
     conn = sqlite3.connect(str(DB_FILE), timeout=30)
@@ -30,17 +39,12 @@ def connect_db():
     return conn
 
 
-# =====================================================
-# SAFE DATABASE INITIALIZATION AND MIGRATION
-# =====================================================
-
 def initialize_database():
-
     conn = connect_db()
-
     try:
         cursor = conn.cursor()
 
+        # Keep the existing users table and add only missing columns.
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -55,9 +59,7 @@ def initialize_database():
         """)
 
         cursor.execute("PRAGMA table_info(users)")
-        existing_columns = {
-            row["name"] for row in cursor.fetchall()
-        }
+        existing_columns = {row["name"] for row in cursor.fetchall()}
 
         required_columns = {
             "id": "INTEGER",
@@ -71,24 +73,33 @@ def initialize_database():
         }
 
         for column, column_type in required_columns.items():
-
             if column not in existing_columns:
                 cursor.execute(
                     f"ALTER TABLE users ADD COLUMN {column} {column_type}"
                 )
 
-        conn.commit()
+        # New table for uploaded Excel/CSV files. Existing users are untouched.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS opportunity_files (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                file_data BLOB NOT NULL,
+                uploaded_by TEXT,
+                uploaded_at TEXT
+            )
+        """)
 
+        conn.commit()
     finally:
         conn.close()
 
 
-# =====================================================
-# PASSWORD SECURITY
-# =====================================================
+# =========================================================
+# PASSWORD SECURITY AND USER FUNCTIONS
+# =========================================================
 
 def hash_password(password, salt):
-
     return hashlib.pbkdf2_hmac(
         "sha256",
         password.encode("utf-8"),
@@ -98,29 +109,16 @@ def hash_password(password, salt):
 
 
 def verify_password(password, stored_hash, salt):
-
     if not stored_hash or not salt:
         return False
-
     entered_hash = hash_password(password, salt)
+    return hmac.compare_digest(entered_hash, stored_hash)
 
-    return hmac.compare_digest(
-        entered_hash,
-        stored_hash
-    )
-
-
-# =====================================================
-# USER FUNCTIONS
-# =====================================================
 
 def get_admin_count():
-
     conn = connect_db()
-
     try:
         cursor = conn.cursor()
-
         cursor.execute("""
             SELECT COUNT(*)
             FROM users
@@ -128,44 +126,33 @@ def get_admin_count():
             AND COALESCE(password_hash, '') != ''
             AND COALESCE(salt, '') != ''
         """)
-
         return cursor.fetchone()[0]
-
     finally:
         conn.close()
 
 
 def get_user(email):
-
     conn = connect_db()
-
     try:
         cursor = conn.cursor()
-
         cursor.execute("""
-            SELECT id, name, email, password_hash,
-                   salt, role, is_active
+            SELECT id, name, email, password_hash, salt, role, is_active
             FROM users
             WHERE LOWER(TRIM(email)) = ?
             LIMIT 1
         """, (email.strip().lower(),))
-
         return cursor.fetchone()
-
     finally:
         conn.close()
 
 
 def create_admin(name, email, password):
-
     salt = secrets.token_hex(32)
     password_hash = hash_password(password, salt)
 
     conn = connect_db()
-
     try:
         cursor = conn.cursor()
-
         cursor.execute("""
             INSERT INTO users
             (name, email, password_hash, salt, role, is_active)
@@ -178,371 +165,631 @@ def create_admin(name, email, password):
             "Admin",
             1
         ))
-
         conn.commit()
-        return True
-
     finally:
         conn.close()
 
 
-# =====================================================
-# LIGHT THEME CSS
-# =====================================================
+def update_user_details(user_id, name, email, new_password=None):
+    conn = connect_db()
+    try:
+        cursor = conn.cursor()
+
+        cursor.execute("""
+            SELECT id FROM users
+            WHERE LOWER(TRIM(email)) = ? AND id != ?
+            LIMIT 1
+        """, (email.strip().lower(), user_id))
+
+        if cursor.fetchone():
+            return False, "That email address is already used by another account."
+
+        if new_password:
+            salt = secrets.token_hex(32)
+            password_hash = hash_password(new_password, salt)
+            cursor.execute("""
+                UPDATE users
+                SET name = ?, email = ?, password_hash = ?, salt = ?
+                WHERE id = ?
+            """, (name.strip(), email.strip().lower(),
+                  password_hash, salt, user_id))
+        else:
+            cursor.execute("""
+                UPDATE users
+                SET name = ?, email = ?
+                WHERE id = ?
+            """, (name.strip(), email.strip().lower(), user_id))
+
+        conn.commit()
+        return True, "Login details updated successfully."
+    finally:
+        conn.close()
+
+
+# =========================================================
+# OPPORTUNITY FILE FUNCTIONS
+# =========================================================
+
+def save_uploaded_file(category, uploaded_file, uploaded_by):
+    file_bytes = uploaded_file.getvalue()
+    conn = connect_db()
+    try:
+        conn.execute("""
+            INSERT INTO opportunity_files
+            (category, filename, file_data, uploaded_by, uploaded_at)
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            category,
+            uploaded_file.name,
+            sqlite3.Binary(file_bytes),
+            uploaded_by,
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        ))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_uploaded_files(category):
+    conn = connect_db()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT id, filename, uploaded_by, uploaded_at
+            FROM opportunity_files
+            WHERE category = ?
+            ORDER BY id DESC
+        """, (category,))
+        return cursor.fetchall()
+    finally:
+        conn.close()
+
+
+def get_file_data(file_id):
+    conn = connect_db()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT filename, file_data
+            FROM opportunity_files
+            WHERE id = ?
+        """, (file_id,))
+        return cursor.fetchone()
+    finally:
+        conn.close()
+
+
+def delete_uploaded_file(file_id):
+    conn = connect_db()
+    try:
+        conn.execute(
+            "DELETE FROM opportunity_files WHERE id = ?",
+            (file_id,)
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def read_workbook(file_name, file_bytes, sheet_name=None):
+    if file_name.lower().endswith(".csv"):
+        return pd.read_csv(io.BytesIO(file_bytes))
+
+    excel_file = pd.ExcelFile(io.BytesIO(file_bytes), engine="openpyxl")
+    if sheet_name is None:
+        return excel_file.sheet_names
+    return pd.read_excel(
+        io.BytesIO(file_bytes),
+        sheet_name=sheet_name,
+        engine="openpyxl"
+    )
+
+
+# =========================================================
+# LIGHT THEME
+# =========================================================
 
 st.markdown("""
 <style>
-
-/* Main background */
 .stApp {
-    background: #F3F7FD !important;
-    color: #183B5B !important;
+    background: #F4F7FB;
+    color: #34495E;
 }
-
-/* Header */
 [data-testid="stHeader"] {
-    background: transparent !important;
+    background: transparent;
 }
-
-/* Headings */
 h1, h2, h3, h4 {
-    color: #183B5B !important;
-    font-weight: 800 !important;
+    color: #354D66 !important;
+    font-weight: 650 !important;
 }
-
-/* Normal text */
-p, label, li, .stMarkdown,
-[data-testid="stWidgetLabel"] {
-    color: #263F59 !important;
-    font-weight: 700 !important;
+p, label, li, .stMarkdown, [data-testid="stWidgetLabel"] {
+    color: #40566D !important;
+    font-weight: 400 !important;
 }
-
-/* White cards */
 [data-testid="stVerticalBlockBorderWrapper"] {
     background: #FFFFFF !important;
-    border: 1px solid #C5D7EA !important;
-    border-radius: 18px !important;
-    padding: 22px;
-    box-shadow: 0 4px 18px rgba(80, 110, 150, 0.07);
+    border: 1px solid #E0E7EF;
+    border-radius: 14px;
 }
-
-/* Input fields */
-.stTextInput input {
+.stTextInput input, .stTextArea textarea {
     background: #FFFFFF !important;
-    color: #183B5B !important;
-    border: 1.5px solid #8CAAC9 !important;
-    border-radius: 9px !important;
-    font-weight: 700 !important;
+    color: #34495E !important;
+    border: 1px solid #C9D5E2 !important;
 }
-
 .stTextInput input::placeholder {
-    color: #526A82 !important;
-    opacity: 1 !important;
+    color: #718096 !important;
 }
-
-/* Buttons */
-.stButton > button,
-.stFormSubmitButton > button {
-    background: #C8DDF7 !important;
-    color: #173B5C !important;
-    border: 1.5px solid #8EAFD3 !important;
-    border-radius: 10px !important;
-    font-weight: 800 !important;
-    min-height: 42px;
-}
-
-.stButton > button:hover,
-.stFormSubmitButton > button:hover {
-    background: #B4D0F2 !important;
-    color: #102F4D !important;
-}
-
-/* =================================================
-   FIX WELCOME AND INFORMATION MESSAGE BACKGROUNDS
-   ================================================= */
-
-/* Main alert container */
-[data-testid="stAlert"],
-[data-testid="stAlert"] > div,
-[data-testid="stAlert"] [role="alert"],
-[data-baseweb="notification"] {
-    background: #F1F4F8 !important;
-    background-color: #F1F4F8 !important;
-    background-image: none !important;
-    color: #354052 !important;
-    border: 1px solid #DCE4ED !important;
-    border-radius: 10px !important;
-    box-shadow: none !important;
-}
-
-/* All text inside messages */
-[data-testid="stAlert"] *,
-[data-testid="stAlert"] p,
-[data-testid="stAlert"] span,
-[data-testid="stAlert"] div,
-[data-testid="stAlert"] strong,
-[data-baseweb="notification"] * {
-    color: #354052 !important;
-    -webkit-text-fill-color: #354052 !important;
+.stButton > button, .stFormSubmitButton > button,
+.stDownloadButton > button {
+    background: #E5EDF5 !important;
+    color: #354D66 !important;
+    border: 1px solid #C8D5E3 !important;
+    border-radius: 9px !important;
     font-weight: 600 !important;
 }
-
-/* Message icons */
-[data-testid="stAlert"] svg,
-[data-baseweb="notification"] svg {
-    color: #718BA8 !important;
+.stButton > button:hover, .stFormSubmitButton > button:hover,
+.stDownloadButton > button:hover {
+    background: #D9E5F0 !important;
+    color: #2F465D !important;
+    border-color: #AFC1D3 !important;
 }
-
-/* Divider */
+[data-baseweb="select"] > div {
+    background: #FFFFFF !important;
+    color: #34495E !important;
+    border-color: #C9D5E2 !important;
+}
+[data-baseweb="popover"], [role="listbox"], [role="option"] {
+    background: #FFFFFF !important;
+    color: #34495E !important;
+}
+[data-testid="stDataFrame"] {
+    background: #FFFFFF;
+}
 hr {
-    border-color: #D5E1EF !important;
+    border-color: #E0E7EF;
 }
-
 </style>
 """, unsafe_allow_html=True)
 
 
-# =====================================================
-# BRAND HEADER
-# =====================================================
+# =========================================================
+# HEADER AND AUTHENTICATION PAGES
+# =========================================================
 
 def show_header():
-
     st.markdown(
-        "<h1 style='text-align:center;'>🎓 EduScope</h1>",
+        "<h1 style='text-align:center; margin-bottom:0;'>🎓 EduScope</h1>",
+        unsafe_allow_html=True
+    )
+    st.markdown(
+        "<p style='text-align:center; color:#718096;'>Student Admission Abroad</p>",
         unsafe_allow_html=True
     )
 
-    st.markdown(
-        "<p style='text-align:center;color:#71849A;'>"
-        "Student Opportunity Platform"
-        "</p>",
-        unsafe_allow_html=True
-    )
-
-    st.write("")
-
-
-# =====================================================
-# FIRST ADMIN REGISTRATION
-# =====================================================
 
 def first_admin_setup():
-
     show_header()
+    st.subheader("Create Administrator Account")
+    st.write("Create the first Admin account to start using EduScope.")
 
-    with st.container(border=True):
-
-        st.subheader("Create Administrator Account")
-
-        st.write(
-            "Welcome to EduScope. Create the first Admin account "
-            "to start using the platform."
+    with st.form("admin_registration_form"):
+        name = st.text_input("Full Name", placeholder="Enter your name")
+        email = st.text_input("Email Address", placeholder="Enter your email")
+        password = st.text_input("Password", type="password")
+        confirm_password = st.text_input("Confirm Password", type="password")
+        submitted = st.form_submit_button(
+            "Create Admin Account",
+            use_container_width=True
         )
 
-        with st.form("admin_registration_form"):
+    if submitted:
+        if not name.strip() or not email.strip():
+            st.error("Please enter your name and email.")
+        elif "@" not in email or "." not in email:
+            st.error("Please enter a valid email address.")
+        elif len(password) < 8:
+            st.error("Password must contain at least 8 characters.")
+        elif password != confirm_password:
+            st.error("Passwords do not match.")
+        else:
+            try:
+                create_admin(name, email, password)
+                st.success("Admin account created successfully. Please log in.")
+                st.rerun()
+            except sqlite3.IntegrityError:
+                st.error("This email already exists. Please use another email.")
+            except sqlite3.Error as error:
+                st.error(f"Database error: {error}")
 
-            name = st.text_input(
-                "Full Name",
-                placeholder="Enter your name"
-            )
-
-            email = st.text_input(
-                "Email Address",
-                placeholder="Enter your email"
-            )
-
-            password = st.text_input(
-                "Password",
-                type="password",
-                placeholder="Create a password"
-            )
-
-            confirm_password = st.text_input(
-                "Confirm Password",
-                type="password",
-                placeholder="Re-enter your password"
-            )
-
-            submitted = st.form_submit_button(
-                "Create Admin Account",
-                use_container_width=True
-            )
-
-            if submitted:
-
-                if not name.strip() or not email.strip():
-                    st.error("Please enter your name and email.")
-
-                elif "@" not in email or "." not in email:
-                    st.error("Please enter a valid email address.")
-
-                elif len(password) < 8:
-                    st.error("Password must contain at least 8 characters.")
-
-                elif password != confirm_password:
-                    st.error("Passwords do not match.")
-
-                else:
-                    try:
-                        create_admin(name, email, password)
-
-                        st.success(
-                            "Admin account created successfully!"
-                        )
-
-                        st.session_state.admin_created = True
-                        st.rerun()
-
-                    except sqlite3.IntegrityError:
-                        st.error(
-                            "This email already exists in the database. "
-                            "Please use another email address."
-                        )
-
-                    except sqlite3.Error as error:
-                        st.error("Database error: " + str(error))
-
-
-# =====================================================
-# LOGIN PAGE
-# =====================================================
 
 def login_page():
-
     show_header()
+    st.subheader("Welcome Back")
+    st.write("Please log in to continue.")
 
-    with st.container(border=True):
+    with st.form("login_form"):
+        email = st.text_input(
+            "Email Address",
+            placeholder="Enter your registered email"
+        )
+        password = st.text_input(
+            "Password",
+            type="password",
+            placeholder="Enter your password"
+        )
+        submitted = st.form_submit_button("Login", use_container_width=True)
 
-        st.subheader("Welcome Back")
+    if submitted:
+        if not email.strip() or not password:
+            st.error("Please enter your email and password.")
+            return
 
-        st.write("Please log in to continue.")
+        try:
+            user = get_user(email)
+            if user is None:
+                st.error("Account not found.")
+            elif not user["is_active"]:
+                st.error("Your account is inactive. Contact Admin.")
+            elif verify_password(
+                password, user["password_hash"], user["salt"]
+            ):
+                st.session_state.logged_in = True
+                st.session_state.user_id = user["id"]
+                st.session_state.user_name = user["name"]
+                st.session_state.user_email = user["email"]
+                st.session_state.user_role = user["role"]
+                st.rerun()
+            else:
+                st.error("Incorrect email or password.")
+        except sqlite3.Error as error:
+            st.error(f"Database error: {error}")
 
-        with st.form("login_form"):
 
-            email = st.text_input(
-                "Email Address",
-                placeholder="Enter your registered email"
+# =========================================================
+# DATABASE SECTION: UPLOAD, WORKSHEETS, COLUMNS, SEARCH
+# =========================================================
+
+def opportunity_section(category):
+    st.title(category)
+    st.caption(
+        "Upload an Excel workbook, select its worksheet and choose the "
+        "columns you want to view or download."
+    )
+
+    with st.expander("＋ Add database / Upload file", expanded=False):
+        st.write("Upload an Excel workbook (.xlsx) or CSV file.")
+        uploaded_file = st.file_uploader(
+            f"Choose file for {category}",
+            type=["xlsx", "csv"],
+            key=f"upload_{category}"
+        )
+
+        if uploaded_file is not None:
+            if st.button(
+                "Save uploaded database",
+                key=f"save_upload_{category}"
+            ):
+                try:
+                    # Validate the workbook before saving it.
+                    if uploaded_file.name.lower().endswith(".xlsx"):
+                        pd.ExcelFile(
+                            io.BytesIO(uploaded_file.getvalue()),
+                            engine="openpyxl"
+                        )
+                    else:
+                        pd.read_csv(io.BytesIO(uploaded_file.getvalue()))
+
+                    save_uploaded_file(
+                        category,
+                        uploaded_file,
+                        st.session_state.user_name
+                    )
+                    st.success("Database uploaded successfully.")
+                    st.rerun()
+                except Exception as error:
+                    st.error(f"Could not read this file: {error}")
+
+    files = get_uploaded_files(category)
+
+    if not files:
+        st.info(
+            f"No database has been uploaded under {category} yet. "
+            "Use 'Add database / Upload file' to begin."
+        )
+        return
+
+    file_options = {
+        f'{row["filename"]}  |  Uploaded: {row["uploaded_at"]}  |  ID: {row["id"]}':
+        row["id"]
+        for row in files
+    }
+
+    st.subheader("Select Database")
+    selected_file_label = st.selectbox(
+        "Choose an uploaded workbook",
+        list(file_options.keys()),
+        key=f"file_select_{category}"
+    )
+    selected_file_id = file_options[selected_file_label]
+    file_record = get_file_data(selected_file_id)
+
+    if file_record is None:
+        st.error("The selected file could not be found.")
+        return
+
+    filename = file_record["filename"]
+    file_bytes = file_record["file_data"]
+
+    try:
+        if filename.lower().endswith(".csv"):
+            sheet_names = ["CSV Data"]
+        else:
+            sheet_names = read_workbook(filename, file_bytes)
+
+        st.subheader("Step 1 – Select Worksheet")
+        selected_sheet = st.selectbox(
+            "Choose a sheet from this Excel workbook",
+            sheet_names,
+            key=f"sheet_{category}_{selected_file_id}"
+        )
+
+        if filename.lower().endswith(".csv"):
+            dataframe = read_workbook(filename, file_bytes)
+        else:
+            dataframe = read_workbook(
+                filename, file_bytes, selected_sheet
             )
 
-            password = st.text_input(
-                "Password",
-                type="password",
-                placeholder="Enter your password"
-            )
+        if dataframe.empty:
+            st.warning("This worksheet does not contain any records.")
+            return
 
-            submitted = st.form_submit_button(
-                "Login",
+        dataframe.columns = [str(column) for column in dataframe.columns]
+
+        st.subheader("Step 2 – Select Columns")
+        selected_columns = st.multiselect(
+            "Choose the columns you want to see",
+            options=list(dataframe.columns),
+            default=list(dataframe.columns),
+            key=f"columns_{category}_{selected_file_id}_{selected_sheet}"
+        )
+
+        if not selected_columns:
+            st.warning("Please select at least one column.")
+            return
+
+        filtered_df = dataframe.copy()
+
+        st.subheader("Step 3 – Search and Filter")
+        search_text = st.text_input(
+            "Search in this worksheet",
+            placeholder="Enter a name, keyword or other text...",
+            key=f"search_{category}_{selected_file_id}_{selected_sheet}"
+        )
+
+        if search_text.strip():
+            search_mask = filtered_df.astype(str).apply(
+                lambda column: column.str.contains(
+                    search_text,
+                    case=False,
+                    na=False,
+                    regex=False
+                )
+            ).any(axis=1)
+            filtered_df = filtered_df[search_mask]
+
+        # Optional value filter, based on the selected worksheet's columns.
+        filter_column = st.selectbox(
+            "Optional: Filter by a column value",
+            ["No additional filter"] + list(dataframe.columns),
+            key=f"value_filter_column_{category}_{selected_file_id}_{selected_sheet}"
+        )
+
+        if filter_column != "No additional filter":
+            values = (
+                dataframe[filter_column]
+                .dropna()
+                .astype(str)
+                .unique()
+                .tolist()
+            )
+            chosen_values = st.multiselect(
+                f"Choose {filter_column}",
+                values,
+                key=f"value_filter_{category}_{selected_file_id}_{selected_sheet}"
+            )
+            if chosen_values:
+                filtered_df = filtered_df[
+                    filtered_df[filter_column].astype(str).isin(chosen_values)
+                ]
+
+        output_df = filtered_df[selected_columns]
+
+        st.subheader("Step 4 – Preview Results")
+        st.caption(
+            f"{len(output_df)} record(s) displayed from worksheet "
+            f"'{selected_sheet}'."
+        )
+        st.dataframe(output_df, use_container_width=True, hide_index=True)
+
+        st.subheader("Step 5 – Download")
+        csv_data = output_df.to_csv(index=False).encode("utf-8-sig")
+        excel_buffer = io.BytesIO()
+        with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
+            output_df.to_excel(writer, index=False, sheet_name="Selected Data")
+        excel_data = excel_buffer.getvalue()
+
+        download_col1, download_col2 = st.columns(2)
+        with download_col1:
+            st.download_button(
+                "Download Excel",
+                data=excel_data,
+                file_name=f"{category.replace(' ', '_')}_selected_data.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True
+            )
+        with download_col2:
+            st.download_button(
+                "Download CSV",
+                data=csv_data,
+                file_name=f"{category.replace(' ', '_')}_selected_data.csv",
+                mime="text/csv",
                 use_container_width=True
             )
 
-            if submitted:
+    except Exception as error:
+        st.error(f"Unable to open this database: {error}")
 
-                if not email.strip() or not password:
-                    st.error("Please enter your email and password.")
+    st.divider()
+    with st.expander("Manage uploaded files"):
+        st.caption("Delete only files you no longer need.")
+        delete_label = st.selectbox(
+            "Choose an uploaded file to delete",
+            list(file_options.keys()),
+            key=f"delete_file_{category}"
+        )
+        if st.button(
+            "Delete selected uploaded file",
+            key=f"delete_button_{category}"
+        ):
+            delete_uploaded_file(file_options[delete_label])
+            st.success("Uploaded file deleted.")
+            st.rerun()
 
+
+# =========================================================
+# LOGIN DETAILS
+# =========================================================
+
+def login_details_page():
+    st.title("Login Details")
+    st.caption("Update the name, email address or password for your account.")
+
+    with st.form("update_login_details"):
+        name = st.text_input(
+            "Full Name",
+            value=st.session_state.get("user_name", "")
+        )
+        email = st.text_input(
+            "Email Address",
+            value=st.session_state.get("user_email", "")
+        )
+        st.write("Leave the password fields blank if you do not want to change it.")
+        new_password = st.text_input(
+            "New Password",
+            type="password"
+        )
+        confirm_password = st.text_input(
+            "Confirm New Password",
+            type="password"
+        )
+        submitted = st.form_submit_button(
+            "Update Login Details",
+            use_container_width=True
+        )
+
+    if submitted:
+        if not name.strip() or not email.strip():
+            st.error("Name and email cannot be blank.")
+        elif "@" not in email or "." not in email:
+            st.error("Please enter a valid email address.")
+        elif new_password and len(new_password) < 8:
+            st.error("New password must contain at least 8 characters.")
+        elif new_password != confirm_password:
+            st.error("New passwords do not match.")
+        else:
+            try:
+                success, message = update_user_details(
+                    st.session_state.user_id,
+                    name,
+                    email,
+                    new_password if new_password else None
+                )
+                if success:
+                    st.session_state.user_name = name.strip()
+                    st.session_state.user_email = email.strip().lower()
+                    st.success(message)
                 else:
-
-                    try:
-                        user = get_user(email)
-
-                        if user is None:
-                            st.error("Account not found.")
-
-                        elif not user["is_active"]:
-                            st.error(
-                                "Your account is inactive. Contact Admin."
-                            )
-
-                        elif verify_password(
-                            password,
-                            user["password_hash"],
-                            user["salt"]
-                        ):
-
-                            st.session_state.logged_in = True
-                            st.session_state.user_id = user["id"]
-                            st.session_state.user_name = user["name"]
-                            st.session_state.user_role = user["role"]
-
-                            st.rerun()
-
-                        else:
-                            st.error("Incorrect email or password.")
-
-                    except sqlite3.Error as error:
-                        st.error("Database error: " + str(error))
+                    st.error(message)
+            except sqlite3.Error as error:
+                st.error(f"Could not update login details: {error}")
 
 
-# =====================================================
-# DASHBOARD PLACEHOLDER
-# =====================================================
+# =========================================================
+# DASHBOARD
+# =========================================================
 
 def dashboard():
-
-    show_header()
-
-    st.success(
-        f"Welcome, {st.session_state.user_name}!"
+    st.markdown(
+        "<h1 style='margin-bottom:0;'>🎓 EduScope</h1>",
+        unsafe_allow_html=True
     )
-
-    st.subheader("Dashboard")
-
+    st.caption("Student Admission Abroad")
     st.write(
-        f"Logged in as: **{st.session_state.user_role}**"
+        f"Welcome, **{st.session_state.get('user_name', 'Admin')}**"
     )
 
-    st.info(
-        "Your EduScope login is working. "
-        "The dashboard features will be added in the next sessions."
+    st.divider()
+
+    navigation_items = SECTIONS + ["Login Details"]
+    selected_page = st.radio(
+        "Main Menu",
+        navigation_items,
+        horizontal=True,
+        label_visibility="collapsed",
+        key="main_navigation"
     )
 
-    if st.button("Logout", use_container_width=True):
+    st.divider()
 
-        for key in [
-            "logged_in",
-            "user_id",
-            "user_name",
-            "user_role"
-        ]:
-            st.session_state.pop(key, None)
+    if selected_page in SECTIONS:
+        opportunity_section(selected_page)
+    else:
+        login_details_page()
 
-        st.rerun()
+    st.divider()
+    left, right = st.columns([4, 1])
+    with left:
+        st.caption(
+            f"Signed in as {st.session_state.get('user_role', 'User')}"
+        )
+    with right:
+        if st.button("Logout", use_container_width=True):
+            for key in [
+                "logged_in",
+                "user_id",
+                "user_name",
+                "user_email",
+                "user_role"
+            ]:
+                st.session_state.pop(key, None)
+            st.rerun()
 
 
-# =====================================================
+# =========================================================
 # MAIN APPLICATION
-# =====================================================
+# =========================================================
 
 def main():
-
     try:
         initialize_database()
 
         if st.session_state.get("logged_in", False):
             dashboard()
-
         elif get_admin_count() == 0:
             first_admin_setup()
-
         else:
             login_page()
 
     except sqlite3.Error as error:
-
         st.error("Unable to connect to the database.")
-
         st.code(str(error))
-
         st.warning(
-            "Your existing database has not been intentionally deleted. "
+            "The app did not intentionally delete your existing database. "
             "Please share this error before making further changes."
         )
-
     except Exception as error:
-
         st.error("Application error.")
-
         st.code(str(error))
 
 
